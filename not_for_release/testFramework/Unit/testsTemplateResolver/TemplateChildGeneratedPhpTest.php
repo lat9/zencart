@@ -214,8 +214,6 @@ class TemplateChildGeneratedPhpTest extends TestCase
      * Floats are a deliberate, documented restriction rather than an oversight:
      * no manifest key is of type double. This test pins that decision so the
      * failure stays an explicit error instead of silently emitting a lossy literal.
-     *
-     * @see https://github.com/zencart/zencart/pull/8051 finding M3
      */
     public function testGeneratedManifestRejectsFloatValues(): void
     {
@@ -246,27 +244,86 @@ class TemplateChildGeneratedPhpTest extends TestCase
     }
 
     /**
-     * Manifest keys are interpolated into the generated source without passing through
-     * the escaper, so a key carrying an apostrophe produces a broken child manifest.
-     *
-     * The assertion below is the contract once that is fixed; remove the skip then.
-     *
-     * @see https://github.com/zencart/zencart/pull/8051 finding O3
+     * String keys go through the same escaper as values, so a key carrying an
+     * apostrophe still produces a parseable manifest.
      */
     public function testGeneratedManifestEscapesKeysAsWellAsValues(): void
     {
-        $this->markTestSkipped(
-            'Open finding O3: arrayToPhp() interpolates keys raw (TemplateChild.php:418). '
-            . 'Remove this skip when the keys are escaped too.'
-        );
-
-        // phpcs:disable — reached once O3 is fixed.
         $manifest = ["awkward'key" => 'value'];
         $file = $this->workDir . '/manifest_keys.php';
         file_put_contents($file, $this->buildManifestSource($manifest));
 
         $this->assertFileParses($file, "awkward'key");
         $this->assertSame($manifest, require $file);
+    }
+
+    /**
+     * Real manifests carry lists ('zcVersions' => ['v3.0.0'], 'pluginGroups'), whose
+     * integer keys must be emitted as integers; under strict_types an int reaching the
+     * string escaper throws a TypeError and creation fails with an HTTP 500.
+     */
+    public function testGeneratedManifestRoundTripsListValues(): void
+    {
+        $manifest = [
+            'pluginName' => 'Child Theme',
+            'zcVersions' => ['v2.2.0', 'v3.0.0'],
+            'pluginGroups' => ['templates'],
+            'emptyList' => [],
+            'template' => [
+                'key' => 'child_theme',
+            ],
+        ];
+
+        $file = $this->workDir . '/manifest_lists.php';
+        file_put_contents($file, $this->buildManifestSource($manifest));
+
+        $this->assertFileParses($file, 'manifest with lists');
+        $this->assertSame($manifest, require $file);
+    }
+
+    /**
+     * The child is a new plugin, so the parent's plugin-directory identity must not carry
+     * over; a kept pluginId makes the Plugin Manager offer the parent's releases as
+     * updates for the child.
+     */
+    public function testChildManifestDropsTheParentsPluginIdentity(): void
+    {
+        if (!defined('TEXT_INFO_CHILD_CREATED')) {
+            define('TEXT_INFO_CHILD_CREATED', ' This template was created as a child of %1$s (%2$s) on %3$s.');
+        }
+
+        $child = $this->newTemplateChild();
+        $this->setPrivate($child, 'parentTemplateDirectory', 'parent_theme');
+        $this->setPrivate($child, 'templateDirectory', 'child_theme');
+        $this->setPrivate($child, 'pluginName', 'Child Theme');
+        $this->setPrivate($child, 'parentTemplateInfo', [
+            'manifest' => [
+                'pluginVersion' => 'v2.4.0',
+                'pluginName' => 'Parent Theme',
+                'pluginDescription' => 'A parent.',
+                'pluginAuthor' => 'Someone',
+                'pluginId' => 2142,
+                'zcVersions' => ['v3.0.0'],
+                'changelog' => 'https://example.com/changelog',
+                'github_repo' => 'someone/parent-theme',
+                'template' => ['key' => 'parent_theme', 'baseTemplate' => 'template_default'],
+            ],
+        ]);
+
+        $manifest = (new \ReflectionMethod($child, 'buildChildManifest'))->invoke($child, '2026-12-30');
+
+        $this->assertNull($manifest['pluginId']);
+        $this->assertSame('', $manifest['changelog']);
+        $this->assertSame('', $manifest['github_repo']);
+        $this->assertSame('v1.0.0', $manifest['pluginVersion']);
+        $this->assertSame('Child Theme', $manifest['pluginName']);
+        $this->assertSame(['v3.0.0'], $manifest['zcVersions'], 'Compatible versions carry over from the parent.');
+        $this->assertSame(['key' => 'child_theme', 'baseTemplate' => 'parent_theme'], $manifest['template']);
+    }
+
+    private function setPrivate(object $object, string $property, mixed $value): void
+    {
+        (new \ReflectionProperty($object, $property))->setValue($object, $value);
     }
 
     /**

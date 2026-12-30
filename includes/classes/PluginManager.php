@@ -24,47 +24,32 @@ if (!defined('IS_ADMIN_FLAG')) {
  */
 class PluginManager
 {
-    private int $pluginKeyMaxLength;
-    private int $pluginAuthorMaxLength;
-    private int $pluginVersionMaxLength;
+    private ?int $pluginKeyMaxLength = null;
+    private ?int $pluginAuthorMaxLength = null;
+    private ?int $pluginVersionMaxLength = null;
 
     public function __construct(
         private PluginControlRepository $pluginControl,
         private PluginControlVersionRepository $pluginControlVersion
-    )
+    ) {}
+
+    /**
+     * This class acts as an arbiter for the like-named fields in the 'plugin_control' and
+     * 'plugin_control_versions' tables. The fields "should" have the same length in both
+     * tables; if not, log a once-per-admin-session warning and use the smaller value.
+     *
+     * Read on first use, not in the constructor: this class is built on every storefront
+     * bootstrap, where the lengths are never needed and each read costs a SHOW COLUMNS.
+     *
+     * @since ZC v3.0.0
+     */
+    private function minFieldLength(int $plugin_control_max_len, int $plugin_control_version_max_len, string $field_name): int
     {
-        /**
-         * This class acts as an arbiter for the like-named fields in the
-         * 'plugin_control' and 'plugin_control_versions' tables. The fields "should"
-         * have the same field-length in both tables; if not, create a once-per-admin-session
-         * warning log and use the minimum of the two tables' values for other
-         * uses.
-         */
-        $log_length_mismatch = IS_ADMIN_FLAG === true && empty($_SESSION['plugin_manager_warning_logged']);
-
-        $plugin_control_max_len = $pluginControl->getPluginKeyMaxLength();
-        $plugin_control_version_max_len = $pluginControlVersion->getPluginKeyMaxLength();
-        $this->pluginKeyMaxLength = (int)min($plugin_control_max_len, $plugin_control_version_max_len);
-        if ($log_length_mismatch === true && $plugin_control_max_len !== $plugin_control_version_max_len) {
+        if ($plugin_control_max_len !== $plugin_control_version_max_len && IS_ADMIN_FLAG === true && empty($_SESSION['plugin_manager_warning_logged'])) {
             $_SESSION['plugin_manager_warning_logged'] = true;
-            trigger_error('`unique_key` field length differs between plugin_control and plugin_control_version tables.', E_USER_WARNING);
+            trigger_error("`$field_name` field length differs between plugin_control and plugin_control_version tables.", E_USER_WARNING);
         }
-
-        $plugin_control_max_len = $pluginControl->getPluginAuthorMaxLength();
-        $plugin_control_version_max_len = $pluginControlVersion->getPluginAuthorMaxLength();
-        $this->pluginAuthorMaxLength = (int)min($plugin_control_max_len, $plugin_control_version_max_len);
-        if ($log_length_mismatch === true && $plugin_control_max_len !== $plugin_control_version_max_len) {
-            $_SESSION['plugin_manager_warning_logged'] = true;
-            trigger_error('`author` field length differs between plugin_control and plugin_control_version tables.', E_USER_WARNING);
-        }
-
-        $plugin_control_max_len = $pluginControl->getPluginVersionMaxLength();
-        $plugin_control_version_max_len = $pluginControlVersion->getPluginVersionMaxLength();
-        $this->pluginVersionMaxLength = (int)min($plugin_control_max_len, $plugin_control_version_max_len);
-        if ($log_length_mismatch === true && $plugin_control_max_len !== $plugin_control_version_max_len) {
-            $_SESSION['plugin_manager_warning_logged'] = true;
-            trigger_error('`version` field length differs between plugin_control and plugin_control_version tables.', E_USER_WARNING);
-        }
+        return min($plugin_control_max_len, $plugin_control_version_max_len);
     }
 
     /**
@@ -72,7 +57,11 @@ class PluginManager
      */
     public function getPluginKeyMaxLength(): int
     {
-        return $this->pluginKeyMaxLength;
+        return $this->pluginKeyMaxLength ??= $this->minFieldLength(
+            $this->pluginControl->getPluginKeyMaxLength(),
+            $this->pluginControlVersion->getPluginKeyMaxLength(),
+            'unique_key'
+        );
     }
 
     /**
@@ -88,7 +77,11 @@ class PluginManager
      */
     public function getPluginAuthorMaxLength(): int
     {
-        return $this->pluginAuthorMaxLength;
+        return $this->pluginAuthorMaxLength ??= $this->minFieldLength(
+            $this->pluginControl->getPluginAuthorMaxLength(),
+            $this->pluginControlVersion->getPluginAuthorMaxLength(),
+            'author'
+        );
     }
 
     /**
@@ -96,7 +89,11 @@ class PluginManager
      */
     public function getPluginVersionMaxLength(): int
     {
-        return $this->pluginVersionMaxLength;
+        return $this->pluginVersionMaxLength ??= $this->minFieldLength(
+            $this->pluginControl->getPluginVersionMaxLength(),
+            $this->pluginControlVersion->getPluginVersionMaxLength(),
+            'version'
+        );
     }
 
     /**

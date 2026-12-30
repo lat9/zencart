@@ -37,8 +37,22 @@ class TemplateChild
     public const int ERROR_CREATING_SCREENSHOT = 9;
     public const int ERROR_CREATING_TEMPLATE_SETTINGS = 10;
     public const int ERROR_CREATING_MANIFEST = 11;
+    public const int ERROR_UNEXPECTED = 12;
 
     private string $parentTemplateDirectory;
+
+    /**
+     * Roots that the child's key and directory must not collide with; properties
+     * (rather than inline constants) so that unit tests can point them at fixtures.
+     */
+    private string $pluginsRoot;
+    private string $catalogTemplatesRoot;
+
+    /**
+     * Set once createChildTemplate() creates zc_plugins/<key>, so a failed creation
+     * removes only what this run created.
+     */
+    private bool $createdPluginDirectory = false;
 
     private string $templateName = '';
     private bool $templateNameValid = false;
@@ -73,6 +87,9 @@ class TemplateChild
 
         $this->fs = new FileSystem();
 
+        $this->pluginsRoot = DIR_FS_CATALOG . 'zc_plugins/';
+        $this->catalogTemplatesRoot = DIR_FS_CATALOG_TEMPLATES;
+
         $this->templateKeyMaxLength = $pluginManager->getPluginKeyMaxLength();
         $this->pluginNameMaxLength = $pluginManager->getPluginNameMaxLength();
         $this->templateDirectoryMaxLength = zen_field_length(TABLE_TEMPLATE_SELECT, 'template_dir');
@@ -98,22 +115,91 @@ class TemplateChild
      */
     public function setChildInfo(string $template_name, string $template_key, string $plugin_name, string $template_directory): void
     {
-        $this->templateName = $template_name;
+        // The names are written into PHP files and shown as plain text; tags are removed, as the form's help text says.
+        $this->templateName = trim(strip_tags($template_name));
         $this->templateNameValid = false;
-        $this->templateKey = $template_key;
+        $this->templateKey = trim($template_key);
         $this->templateKeyValid = false;
-        $this->pluginName = $plugin_name;
+        $this->pluginName = trim(strip_tags($plugin_name));
         $this->pluginNameValid = false;
-        $this->templateDirectory = $template_directory;
+        $this->templateDirectory = trim($template_directory);
         $this->templateDirectoryValid = false;
     }
 
     /**
      * @since ZC v3.0.0
      */
+    public function getChildInfo(): array
+    {
+        return [
+            'template_name' => $this->templateName,
+            'template_key' => $this->templateKey,
+            'plugin_name' => $this->pluginName,
+            'template_directory' => $this->templateDirectory,
+        ];
+    }
+
+    /**
+     * The key becomes the zc_plugins/<key> directory, so it must not match a registered
+     * plugin or any existing directory there, compared without regard to case:
+     * case-insensitive filesystems (macOS, Windows) would otherwise write into that
+     * directory, and unregistered directories never appear in plugin_control.
+     *
+     * @since ZC v3.0.0
+     */
     protected function isTemplateKeyUnique(string $template_key): bool
     {
-        return !array_key_exists($template_key, $this->allPlugins);
+        $existing = array_merge(
+            array_map('strval', array_keys($this->allPlugins)),
+            $this->getDirectoryNames($this->pluginsRoot)
+        );
+        return !$this->containsCaseInsensitive($existing, $template_key);
+    }
+
+    /**
+     * Template directories in use: the selectable templates, the catalog's own
+     * includes/templates directories, and every template directory in any
+     * zc_plugins version, installed or not.
+     *
+     * @since ZC v3.0.0
+     */
+    protected function getExistingTemplateDirectories(): array
+    {
+        $existing = array_map('strval', array_keys($this->templateInfo));
+        $existing = array_merge($existing, $this->getDirectoryNames($this->catalogTemplatesRoot));
+        $plugin_template_dirs = glob($this->pluginsRoot . '*/*/catalog/includes/templates/*', GLOB_ONLYDIR);
+        foreach ($plugin_template_dirs ?: [] as $plugin_template_dir) {
+            $existing[] = basename($plugin_template_dir);
+        }
+        return $existing;
+    }
+
+    /**
+     * @since ZC v3.0.0
+     */
+    private function getDirectoryNames(string $root): array
+    {
+        $names = [];
+        $entries = is_dir($root) ? scandir($root) : false;
+        foreach ($entries ?: [] as $entry) {
+            if ($entry !== '.' && $entry !== '..' && is_dir($root . '/' . $entry)) {
+                $names[] = $entry;
+            }
+        }
+        return $names;
+    }
+
+    /**
+     * @since ZC v3.0.0
+     */
+    private function containsCaseInsensitive(array $haystack, string $needle): bool
+    {
+        foreach ($haystack as $value) {
+            if (strcasecmp($value, $needle) === 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -129,7 +215,7 @@ class TemplateChild
      */
     protected function isTemplateDirectoryUnique(string $template_directory): bool
     {
-        return !array_key_exists($template_directory, $this->templateInfo);
+        return !$this->containsCaseInsensitive($this->getExistingTemplateDirectories(), $template_directory);
     }
 
     /**
@@ -266,11 +352,37 @@ class TemplateChild
         }
 
         /**
+         * Never write into a zc_plugins directory this run didn't create; validateTemplateKey()
+         * already checks this, so reaching here means the directory appeared since.
+         */
+        if (file_exists($this->pluginsRoot . $this->templateKey)) {
+            return self::ERROR_DUPLICATE_SUBDIR;
+        }
+        $this->createdPluginDirectory = true;
+
+        /**
+         * A thrown error part-way through would otherwise leave a partial plugin
+         * directory behind; report it like any other failure so the caller cleans up.
+         */
+        try {
+            return $this->createChildTemplateFiles();
+        } catch (\Throwable $e) {
+            trigger_error('Child template creation failed: ' . $e->getMessage(), E_USER_WARNING);
+            return self::ERROR_UNEXPECTED;
+        }
+    }
+
+    /**
+     * @since ZC v3.0.0
+     */
+    private function createChildTemplateFiles(): int
+    {
+        /**
          * Create the child template's directory structure, copying empty subdirectories
          * that mimic the structure of its parent.
          */
-        $parent_template_root = DIR_FS_CATALOG . 'zc_plugins/' . $this->parentTemplateInfo['plugin_key'] . '/' . $this->parentTemplateInfo['plugin_version'] . '/catalog/includes';
-        $child_template_root = DIR_FS_CATALOG . 'zc_plugins/' . $this->templateKey . '/v1.0.0/catalog/includes';
+        $parent_template_root = $this->pluginsRoot . $this->parentTemplateInfo['plugin_key'] . '/' . $this->parentTemplateInfo['plugin_version'] . '/catalog/includes';
+        $child_template_root = $this->pluginsRoot . $this->templateKey . '/v1.0.0/catalog/includes';
         if ($this->createChildTemplateDirectories($parent_template_root, $child_template_root) === false) {
             return self::ERROR_CREATING_DIRS;
         }
@@ -389,14 +501,7 @@ class TemplateChild
      */
     protected function createChildManifest(): bool
     {
-        $child_manifest = $this->parentTemplateInfo['manifest'];
-        $child_manifest['pluginVersion'] = 'v1.0.0';
-        $parent_plugin_name = $child_manifest['pluginName'];
-        $child_manifest['pluginName'] = $this->pluginName;
-        $child_manifest['pluginDescription'] ??= '';
-        $child_manifest['pluginDescription'] .= ' ' . sprintf(TEXT_INFO_CHILD_CREATED, $parent_plugin_name, $this->parentTemplateDirectory, date(PHP_DATE_TIME_FORMAT));
-        $child_manifest['template']['key'] = $this->templateDirectory;
-        $child_manifest['template']['baseTemplate'] = $this->parentTemplateDirectory;
+        $child_manifest = $this->buildChildManifest(date(PHP_DATE_TIME_FORMAT));
 
         $child_manifest_contents = "<?php\nreturn [\n";
         $error = false;
@@ -406,8 +511,33 @@ class TemplateChild
         }
         $child_manifest_contents .= "];\n\n";
 
-        $child_manifest_file = DIR_FS_CATALOG . 'zc_plugins/' . $this->templateKey . '/v1.0.0/manifest.php';
+        $child_manifest_file = $this->pluginsRoot . $this->templateKey . '/v1.0.0/manifest.php';
         return (bool)file_put_contents($child_manifest_file , $child_manifest_contents);
+    }
+
+    /**
+     * The parent's manifest with the child's values substituted. The parent's
+     * plugin-directory identity (pluginId, changelog, github_repo) is cleared: the child
+     * is not that plugin, and keeping its pluginId would have the Plugin Manager offer
+     * the parent's releases as updates for the child.
+     *
+     * @since ZC v3.0.0
+     */
+    protected function buildChildManifest(string $created_date): array
+    {
+        $child_manifest = $this->parentTemplateInfo['manifest'];
+        $child_manifest['pluginVersion'] = 'v1.0.0';
+        $parent_plugin_name = $child_manifest['pluginName'];
+        $child_manifest['pluginName'] = $this->pluginName;
+        $child_manifest['pluginDescription'] ??= '';
+        $child_manifest['pluginDescription'] .= ' ' . sprintf(TEXT_INFO_CHILD_CREATED, $parent_plugin_name, $this->parentTemplateDirectory, $created_date);
+        $child_manifest['pluginId'] = null;
+        $child_manifest['changelog'] = '';
+        $child_manifest['github_repo'] = '';
+        $child_manifest['template']['key'] = $this->templateDirectory;
+        $child_manifest['template']['baseTemplate'] = $this->parentTemplateDirectory;
+
+        return $child_manifest;
     }
 
     /**
@@ -416,7 +546,9 @@ class TemplateChild
     protected function arrayToPhp(string $contents, array $array_element, int $indent_level, bool &$error): string
     {
         foreach ($array_element as $key => $value) {
-            $contents .= str_repeat(' ', $indent_level) . "'" . $this->sanitizeSingleQuotes($key) . "' => ";
+            // List entries (e.g. 'zcVersions' => ['v3.0.0']) have integer keys, emitted bare.
+            $php_key = is_int($key) ? (string)$key : "'" . $this->sanitizeSingleQuotes($key) . "'";
+            $contents .= str_repeat(' ', $indent_level) . $php_key . ' => ';
             switch (gettype($value)) {
                 case 'string':
                     $contents .= "'" . $this->sanitizeSingleQuotes($value) . "',\n";
@@ -470,11 +602,16 @@ class TemplateChild
         return get_defined_vars();
     }
 
+    /**
+     * Removes a partially-created child plugin, but only a directory this run created.
+     *
+     * @since ZC v3.0.0
+     */
     public function removeChildTemplatePlugin(string $template_key): void
     {
-        if ($this->templateKey === '' || $template_key !== $this->templateKey) {
+        if ($this->createdPluginDirectory === false || $this->templateKey === '' || $template_key !== $this->templateKey) {
             return;
         }
-        $this->fs->deleteDirectory(DIR_FS_CATALOG . 'zc_plugins/' . $this->templateKey);
+        $this->fs->deleteDirectory($this->pluginsRoot . $this->templateKey);
     }
 }

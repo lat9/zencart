@@ -156,11 +156,20 @@ switch ($action) {
         /**
          * Set the supplied child-template information into the TemplateChild class.
          */
-        $template_name = $_POST['template_name'] ?? '';
-        $template_key = $_POST['template_key'] ?? '';
-        $plugin_name = $_POST['plugin_name'] ?? '';
-        $template_directory = $_POST['template_directory'] ?? '';
-        $template_child->setChildInfo($template_name, $template_key, $plugin_name, $template_directory);
+        $template_child->setChildInfo(
+            is_string($_POST['template_name'] ?? null) ? $_POST['template_name'] : '',
+            is_string($_POST['template_key'] ?? null) ? $_POST['template_key'] : '',
+            is_string($_POST['plugin_name'] ?? null) ? $_POST['plugin_name'] : '',
+            is_string($_POST['template_directory'] ?? null) ? $_POST['template_directory'] : ''
+        );
+
+        // Display and re-post the values as the class will write them (tags stripped, trimmed).
+        [
+            'template_name' => $template_name,
+            'template_key' => $template_key,
+            'plugin_name' => $plugin_name,
+            'template_directory' => $template_directory,
+        ] = $template_child->getChildInfo();
 
         $template_key_max_len = $template_child->getTemplateKeyMaxLength();
         $template_directory_max_len = $template_child->getTemplateDirectoryMaxLength();
