@@ -292,6 +292,13 @@ $sanitizer->addSimpleSanitization('FLOAT_VALUE_REGEX', $group);
 $group = ['products_name' => ['sanitizerType' => 'WORDS_AND_SYMBOLS_REGEX', 'method' => 'post', 'pages' => ['reviews']]];
 $sanitizer->addComplexSanitization($group);
 
+// Child-template names are written into template_info.php and manifest.php as plain text; TemplateChild strips tags.
+$group = [
+    'template_name' => ['sanitizerType' => 'WORDS_AND_SYMBOLS_REGEX', 'method' => 'post', 'pages' => ['template_select']],
+    'plugin_name' => ['sanitizerType' => 'WORDS_AND_SYMBOLS_REGEX', 'method' => 'post', 'pages' => ['template_select']],
+];
+$sanitizer->addComplexSanitization($group);
+
 $group = ['query_string' => ['sanitizerType' => 'NULL_ACTION', 'method' => 'post', 'pages' => ['sqlpatch']]];
 $sanitizer->addComplexSanitization($group);
 

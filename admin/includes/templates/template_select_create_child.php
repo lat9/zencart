@@ -43,7 +43,7 @@
                         <div class="<?= $has_error['template_key'] ?? '' ?>">
                             <?= zen_draw_input_field(
                                 'template_key',
-                                zen_output_string_protected($template_key),
+                                $template_key,
                                 'class="form-control" id="template-key" maxlength="' . $template_key_max_len . '"'
                             ) ?>
                         </div>
@@ -57,7 +57,7 @@
                         <div class="<?= $has_error['plugin_name'] ?? '' ?>">
                             <?= zen_draw_input_field(
                                 'plugin_name',
-                                zen_output_string_protected($plugin_name),
+                                $plugin_name,
                                 'class="form-control" id="plugin-name" maxlength="' . $plugin_name_max_len . '"'
                             ) ?>
                         </div>
@@ -71,7 +71,7 @@
                         <div class="<?= $has_error['template_name'] ?? '' ?>">
                             <?= zen_draw_input_field(
                                 'template_name',
-                                zen_output_string_protected($template_name),
+                                $template_name,
                                 'class="form-control" id="template-name"'
                             ) ?>
                         </div>
@@ -85,7 +85,7 @@
                         <div class="<?= $has_error['template_directory'] ?? '' ?>">
                             <?= zen_draw_input_field(
                                 'template_directory',
-                                zen_output_string_protected($template_directory),
+                                $template_directory,
                                 'class="form-control" id="template-dir" maxlength="' . $template_directory_max_len . '"'
                             ) ?>
                         </div>
